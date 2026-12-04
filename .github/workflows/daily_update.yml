@@ -24,6 +24,22 @@ jobs:
       - name: Ejecutar script dinámico
         run: python update_schedule.py
 
+      - name: Subir horario de Cercanías a Cloudflare R2
+        env:
+          RCLONE_CONFIG_R2_TYPE: s3
+          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
+        run: |
+          if [ ! -f "cercanias_valencia_schedule.json" ]; then
+            echo "Error: no se generó cercanias_valencia_schedule.json."
+            exit 1
+          fi
+          command -v rclone >/dev/null || (sudo apt-get update && sudo apt-get install -y rclone)
+          rclone copyto ./cercanias_valencia_schedule.json r2:viatgem-gtfs/cercanias/cercanias_valencia_schedule.json
+
       - name: Subir cambios al repositorio
         run: |
           git config --global user.name 'github-actions[bot]'
