@@ -19,6 +19,16 @@ RENFE_GTFS_URL = (
 )
 OUTPUT_JSON = "cercanias_valencia_schedule.json"
 
+WEEKDAY_COLS = [
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+]
+
 # Estaciones de la prolongación norte (Castelló - Vinaròs)
 VINAROS_STATION_KEYWORDS = [
     "benicàssim",
@@ -92,6 +102,35 @@ def clean_dict_reader(f):
   for row in reader:
     if row:
       yield {k.strip(): (v.strip() if v else "") for k, v in row.items() if k}
+
+
+def get_active_services_for_date(
+    target_date, calendar_rows, calendar_dates_rows
+):
+  """Devuelve los service_id activos para una fecha concreta."""
+  date_str = target_date.strftime("%Y%m%d")
+  weekday_col = WEEKDAY_COLS[target_date.weekday()]
+  services = set()
+
+  # 1. Servicios base en calendar.txt (rango + día de la semana exacto)
+  for row in calendar_rows:
+    s_id = row.get("service_id", "")
+    s_date = row.get("start_date", "")
+    e_date = row.get("end_date", "") or s_date
+    if s_id and s_date <= date_str <= e_date and row.get(weekday_col) == "1":
+      services.add(s_id)
+
+  # 2. Excepciones en calendar_dates.txt (1 = añadido, 2 = suprimido)
+  for row in calendar_dates_rows:
+    if row.get("date") == date_str:
+      s_id = row.get("service_id", "")
+      exc_type = row.get("exception_type", "")
+      if exc_type == "1":
+        services.add(s_id)
+      elif exc_type == "2":
+        services.discard(s_id)
+
+  return services
 
 
 def format_station_name(name):
@@ -228,12 +267,12 @@ def process_gtfs():
   # Si es antes de las 23:00 -> HOY (T) y MAÑANA (T+1)
   # Si es a partir de las 23:00 -> MAÑANA (T+1) y PASADO MAÑANA (T+2)
   if now.hour < 23:
-    day_start = now
-    day_end = now + timedelta(days=1)
+    day_start = now.date()
+    day_end = day_start + timedelta(days=1)
     modo_desc = "Antes de las 23:00 -> Escaneando HOY y MAÑANA"
   else:
-    day_start = now + timedelta(days=1)
-    day_end = now + timedelta(days=2)
+    day_start = now.date() + timedelta(days=1)
+    day_end = day_start + timedelta(days=1)
     modo_desc = "A partir de las 23:00 -> Escaneando MAÑANA y PASADO MAÑANA"
 
   start_str = day_start.strftime("%Y%m%d")
@@ -245,31 +284,29 @@ def process_gtfs():
 
   download_and_extract_gtfs()
 
-  # FILTRADO DE SERVICIOS EN EL RANGO DINÁMICO (calendar.txt y calendar_dates.txt)
-  active_services = set()
+  # FILTRADO EXACTO DE SERVICIOS PARA CADA UNO DE LOS DOS DÍAS
+  calendar_rows = []
   if os.path.exists("calendar.txt"):
     with open("calendar.txt", mode="r", encoding="utf-8-sig") as f:
-      for row in clean_dict_reader(f):
-        s_id = row.get("service_id", "")
-        s_date = row.get("start_date", "")
-        e_date = row.get("end_date", "") or s_date
+      calendar_rows = list(clean_dict_reader(f))
 
-        if s_date and e_date:
-          if s_date <= end_str and e_date >= start_str:
-            active_services.add(s_id)
-
+  calendar_dates_rows = []
   if os.path.exists("calendar_dates.txt"):
     with open("calendar_dates.txt", mode="r", encoding="utf-8-sig") as f:
-      for row in clean_dict_reader(f):
-        s_id = row.get("service_id", "")
-        c_date = row.get("date", "")
-        exc_type = row.get("exception_type", "")
-        # exception_type == 1 indica servicio añadido en esa fecha
-        if start_str <= c_date <= end_str and exc_type == "1":
-          active_services.add(s_id)
+      calendar_dates_rows = list(clean_dict_reader(f))
 
+  services_day_start = get_active_services_for_date(
+      day_start, calendar_rows, calendar_dates_rows
+  )
+  services_day_end = get_active_services_for_date(
+      day_end, calendar_rows, calendar_dates_rows
+  )
+  active_services = services_day_start | services_day_end
+
+  print(f"  [OK] Servicios activos el {start_str}: {len(services_day_start)}")
+  print(f"  [OK] Servicios activos el {end_str}: {len(services_day_end)}")
   print(
-      f"  [OK] Servicios en vigor para el rango [{start_str}-{end_str}]:"
+      f"  [OK] Total servicios únicos en vigor [{start_str}-{end_str}]:"
       f" {len(active_services)}"
   )
 
@@ -316,10 +353,7 @@ def process_gtfs():
         raw_name = row.get("stop_name", "")
         name_lower = raw_name.lower()
 
-        # Coincidencia para Vinaròs
         is_vinaros = any(kw in name_lower for kw in VINAROS_STATION_KEYWORDS)
-
-        # Coincidencia para Alcoi: por nombre o por rango Adif (69001 - 69011)
         is_alcoi = any(kw in name_lower for kw in ALCOI_STATION_KEYWORDS) or (
             s_id.isdigit() and 69001 <= int(s_id) <= 69011
         )
@@ -343,10 +377,8 @@ def process_gtfs():
         r_short = row.get("route_short_name", "").upper().strip()
         r_long = row.get("route_long_name", "").upper().strip()
 
-        # Línea C6 y ER02 (Vinaròs)
         if r_short in {"ER02", "ER-02", "C6", "C-6"}:
           route_map[r_id] = "C6"
-        # Líneas C1 a C5 estándar
         elif r_short in {
             "C1",
             "C2",
@@ -360,7 +392,6 @@ def process_gtfs():
             "C-5",
         }:
           route_map[r_id] = r_short.replace("-", "")
-        # Ramal de Alcoi (identificado en Renfe como C2, ER01, 47 o con nombre de trayecto)
         elif (
             "ALCOI" in r_short
             or "ALCOY" in r_short
@@ -371,10 +402,8 @@ def process_gtfs():
           route_map[r_id] = "C2"
 
   # DETECCIÓN DINÁMICA DE TRAYECTOS (trips.txt)
-  # Si un servicio no catalogado en routes.txt tiene cabecera a Alcoi, se vincula a la C2
   trips_info = {}
   if os.path.exists("trips.txt"):
-    # Pase preliminar para capturar posibles IDs de ruta con destino Alcoi
     with open("trips.txt", mode="r", encoding="utf-8-sig") as f:
       for row in clean_dict_reader(f):
         r_id = row.get("route_id", "")
@@ -384,15 +413,12 @@ def process_gtfs():
         ):
           route_map[r_id] = "C2"
 
-    # Construcción de viajes en servicio
     with open("trips.txt", mode="r", encoding="utf-8-sig") as f:
       for row in clean_dict_reader(f):
         t_id = row.get("trip_id", "")
         r_id = row.get("route_id", "")
         s_id = row.get("service_id", "")
-        if r_id in route_map and (
-            not active_services or s_id in active_services
-        ):
+        if r_id in route_map and s_id in active_services:
           trips_info[t_id] = {
               "linea": route_map[r_id],
               "destino": format_station_name(
