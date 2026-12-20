@@ -2,7 +2,7 @@ name: Actualización Diaria de Horarios GTFS
 
 on:
   schedule:
-    # Se ejecuta a las 21:00 UTC (23:00 hora peninsular de España)
+    # Se ejecuta a las 21:00 UTC (22:00/23:00 hora peninsular de España)
     - cron: '0 21 * * *'
   workflow_dispatch:
 
@@ -24,7 +24,7 @@ jobs:
       - name: Ejecutar script dinámico
         run: python update_schedule.py
 
-      - name: Subir horario de Cercanías a Cloudflare R2
+      - name: Subir horario de Cercanías v2 a Cloudflare R2
         env:
           RCLONE_CONFIG_R2_TYPE: s3
           RCLONE_CONFIG_R2_PROVIDER: Cloudflare
@@ -33,20 +33,20 @@ jobs:
           RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
         run: |
-          if [ ! -f "cercanias_valencia_schedule.json" ]; then
-            echo "Error: no se generó cercanias_valencia_schedule.json."
+          if [ ! -f "cercanias_valencia_schedule_v2.json" ]; then
+            echo "Error: no se generó cercanias_valencia_schedule_v2.json."
             exit 1
           fi
           command -v rclone >/dev/null || (sudo apt-get update && sudo apt-get install -y rclone)
-          rclone copyto ./cercanias_valencia_schedule.json r2:viatgem-gtfs/cercanias/cercanias_valencia_schedule.json
+          rclone copyto ./cercanias_valencia_schedule_v2.json r2:viatgem-gtfs/cercanias/cercanias_valencia_schedule_v2.json
 
       - name: Subir cambios al repositorio
         run: |
           git config --global user.name 'github-actions[bot]'
           git config --global user.email 'github-actions[bot]@users.noreply.github.com'
-          git add cercanias_valencia_schedule.json
+          git add cercanias_valencia_schedule_v2.json
           if ! git diff --staged --quiet; then
-            git commit -m "Auto-update horarios [skip ci]"
+            git commit -m "Auto-update horarios v2 [skip ci]"
             git pull --rebase origin main
             git push
           fi
