@@ -20,7 +20,6 @@ RENFE_GTFS_URL = (
 STATIONS_CSV = "estaciones_cercanias_valencia.csv"
 OUTPUT_JSON = "cercanias_valencia_schedule_v2.json"
 
-# Número de días exactos a incluir desde hoy (14 días apenas ocupa unos KB extra)
 DAYS_AHEAD = 14
 
 WEEKDAY_COLS = [
@@ -33,8 +32,9 @@ WEEKDAY_COLS = [
     "sunday",
 ]
 
-# Estaciones fuera de València que comparten nombre con paradas valencianas
-EXCLUDED_STOP_IDS = {"54514"}  # Torreblanca del Sol (Málaga)
+EXCLUDED_STOP_IDS = {"54514", "35203"}
+
+IGNORED_HEADSIGNS = {"civis", "civi", "semidirecto", "semi directo"}
 
 VINAROS_STATION_KEYWORDS = [
     "benicàssim",
@@ -103,6 +103,16 @@ def iter_csv_from_zip(zf, filename):
         yield {k.strip(): (v.strip() if v else "") for k, v in row.items() if k}
 
 
+def read_stations_csv_rows(path):
+  for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+    try:
+      with open(path, mode="r", encoding=enc) as f:
+        return list(csv.reader(f, delimiter=";"))
+    except UnicodeDecodeError:
+      continue
+  return []
+
+
 def format_station_name(name):
   if not name:
     return ""
@@ -124,6 +134,24 @@ def format_station_name(name):
       "castello": "Castelló de la Plana",
       "castellon": "Castelló de la Plana",
       "xativa": "Xàtiva",
+      "l'alcudia": "L'Alcúdia de Crespins",
+      "l'alcúdia": "L'Alcúdia de Crespins",
+      "l'alcudia de crespins": "L'Alcúdia de Crespins",
+      "l'enova-manuel": "L'Ènova-Manuel",
+      "algemesi": "Algemesí",
+      "benifaio": "Benifaió",
+      "roca-cuper": "Roca-Cúper",
+      "buñol": "Buñol",
+      "bunol": "Buñol",
+      "buãol": "Buñol",
+      "puçol": "Puçol",
+      "pucol": "Puçol",
+      "puãol": "Puçol",
+      "jerica-viver": "Jérica-Viver",
+      "burriana-alquerias del niño perdido": "Burriana-Alquerías del Niño Perdido",
+      "burriana-alquerias del nião perdido": "Burriana-Alquerías del Niño Perdido",
+      "burriana - alquerías del niño perdido": "Burriana-Alquerías del Niño Perdido",
+      "estivella-albalat dels tarongers": "Estivella-Albalat dels Tarongers",
       "vinaros": "Vinaròs",
       "benicassim": "Benicàssim",
       "alcala de xivert": "Alcalà de Xivert",
@@ -168,6 +196,7 @@ def format_station_name(name):
   LOWER_WORDS = {
       "de",
       "del",
+      "dels",
       "d'",
       "l'",
       "la",
@@ -191,7 +220,7 @@ def format_station_name(name):
       if "'" in sub_lower:
         apo_parts = sub_lower.split("'")
         formatted_apo = [
-            apo.capitalize() if a_idx > 0 else apo.lower()
+            apo.capitalize() if a_idx > 0 else (apo.capitalize() if idx == 0 and s_idx == 0 else apo.lower())
             for a_idx, apo in enumerate(apo_parts)
         ]
         formatted_subparts.append("'".join(formatted_apo))
@@ -264,14 +293,11 @@ def normalize_valencia_line(route_id, route_short, route_long):
         or r_short in {"ER24", "ER-24", "ER01", "ER-01", "47", "R47", "R-47"}
     ):
       return "C2", True
-    # Respaldo: extraer C1..C6 del final del route_id (ej. 40T0015C6)
     for code in ("C1", "C2", "C3", "C4", "C5", "C6"):
       if r_id.endswith(code):
         return code, True
     return None, False
 
-  # Fuera del núcleo 40: solo permitir si son regionales explícitos de Vinaròs o Alcoi
-  # (luego se exigirá además que paren en al menos 2 estaciones de nuestra red)
   if r_short in {"ER02", "ER-02"}:
     return "C6", False
   if (
@@ -327,7 +353,6 @@ def process_gtfs():
   calendar_rows = list(iter_csv_from_zip(zf, "calendar.txt"))
   calendar_dates_rows = list(iter_csv_from_zip(zf, "calendar_dates.txt"))
 
-  # Mapear service_id -> lista de day_idx en los que opera
   service_to_days = {}
   date_strings = []
   active_dates_count = 0
@@ -361,33 +386,35 @@ def process_gtfs():
     all_stop_names[s_id] = format_station_name(raw_name)
 
   if os.path.exists(STATIONS_CSV):
-    with open(STATIONS_CSV, mode="r", encoding="latin-1") as f:
-      for r in csv.reader(f, delimiter=";"):
-        if r and (r[0].isdigit() or r[0].startswith("6")):
-          s_id = r[0].strip()
-          if s_id in EXCLUDED_STOP_IDS:
-            continue
-          stops_dict[s_id] = {
-              "stop_id": s_id,
-              "nombre": (
-                  format_station_name(r[1].strip())
-                  if len(r) > 1
-                  else f"Estación {s_id}"
-              ),
-              "lat": clean_coord(r[2]) if len(r) > 2 else 0.0,
-              "lon": clean_coord(r[3]) if len(r) > 3 else 0.0,
-              "wc": wheelchair_map.get(s_id, 0),
-          }
+    for r in read_stations_csv_rows(STATIONS_CSV):
+      if r and r[0].strip().startswith("6"):
+        s_id = r[0].strip()
+        if s_id in EXCLUDED_STOP_IDS:
+          continue
+        stops_dict[s_id] = {
+            "stop_id": s_id,
+            "nombre": (
+                format_station_name(r[1].strip())
+                if len(r) > 1
+                else f"Estación {s_id}"
+            ),
+            "lat": clean_coord(r[2]) if len(r) > 2 else 0.0,
+            "lon": clean_coord(r[3]) if len(r) > 3 else 0.0,
+            "wc": wheelchair_map.get(s_id, 0),
+        }
 
-  # Completar con paradas de Vinaròs y Alcoi desde stops.txt (excluyendo Málaga)
+  # Completar con paradas de Vinaròs y Alcoi desde stops.txt (solo zona 6xxxx de València)
   for row in iter_csv_from_zip(zf, "stops.txt"):
     s_id = row.get("stop_id", "")
-    if not s_id or s_id in EXCLUDED_STOP_IDS or s_id in stops_dict:
+    if (
+        not s_id
+        or not s_id.startswith("6")
+        or s_id in EXCLUDED_STOP_IDS
+        or s_id in stops_dict
+    ):
       continue
     raw_name = row.get("stop_name", "")
     name_lower = raw_name.lower()
-    if "torreblanca del sol" in name_lower:
-      continue
     is_vinaros = any(kw in name_lower for kw in VINAROS_STATION_KEYWORDS)
     is_alcoi = any(kw in name_lower for kw in ALCOI_STATION_KEYWORDS) or (
         s_id.isdigit() and 69001 <= int(s_id) <= 69011
@@ -402,7 +429,7 @@ def process_gtfs():
       }
 
   # 3. Filtrar rutas estrictamente a València (núcleo 40) + regionales explícitos
-  route_map = {}  # route_id -> (linea, is_strict_valencia)
+  route_map = {}
   for row in iter_csv_from_zip(zf, "routes.txt"):
     r_id = row.get("route_id", "")
     linea, is_strict = normalize_valencia_line(
@@ -437,28 +464,31 @@ def process_gtfs():
       for d_idx in days:
         day_svc_counters[d_idx][s_id] += 1
 
+    raw_headsign = row.get("trip_headsign", "").strip()
+    headsign = (
+        ""
+        if raw_headsign.lower() in IGNORED_HEADSIGNS
+        else format_station_name(raw_headsign)
+    )
+
     trips_meta[t_id] = {
         "linea": linea,
         "service_id": s_id,
         "days": days,
-        "headsign": format_station_name(row.get("trip_headsign", "")),
+        "headsign": headsign,
         "wc": wc,
-        "raw_stops": [],  # (seq, stop_id, arr_min, dep_min)
+        "raw_stops": [],
     }
 
   print(f"  [OK] Circulaciones activas filtradas: {len(trips_meta)}")
 
-  # Prefijo principal (service_id dominante del núcleo 40) por cada día
-  day_svc = [
-      c.most_common(1)[0][0] if c else "" for c in day_svc_counters
-  ]
+  day_svc = [c.most_common(1)[0][0] if c else "" for c in day_svc_counters]
 
-  # Recortar fechas finales que no tengan ningún servicio en el GTFS
-  valid_day_indices = [
-      i for i in range(DAYS_AHEAD) if day_svc_counters[i]
-  ]
+  valid_day_indices = [i for i in range(DAYS_AHEAD) if day_svc_counters[i]]
   if not valid_day_indices:
-    raise RuntimeError("No se encontraron servicios activos para València en el GTFS.")
+    raise RuntimeError(
+        "No se encontraron servicios activos para València en el GTFS."
+    )
   max_valid_day = max(valid_day_indices) + 1
   date_strings = date_strings[:max_valid_day]
   day_svc = day_svc[:max_valid_day]
@@ -485,7 +515,7 @@ def process_gtfs():
   # 6. Construir tablas compactas y deduplicar patrones entre días usando bitmask
   lines_set = set()
   dests_set = set()
-  station_lines = {}  # stop_id -> set(linea)
+  station_lines = {}
   resolved_trips = []
 
   for t_id, meta in trips_meta.items():
@@ -494,7 +524,7 @@ def process_gtfs():
       continue
     raw_stops.sort(key=lambda x: x[0])
 
-    # Resolver destino final desde la última parada real del tren
+    # Resolver destino final desde la última parada real (ignorando "Civis")
     last_stop_id = raw_stops[-1][1]
     dest_name = (
         meta["headsign"]
@@ -503,13 +533,14 @@ def process_gtfs():
         or "Destino no especificado"
     )
 
-    # Calcular minutos monótonos: departure_time en salidas, arrival_time en destino final
     ordered_valencia_stops = []
     prev_m = -1
     last_idx = len(raw_stops) - 1
     for idx, (_, s_id, arr_m, dep_m) in enumerate(raw_stops):
-      m = (arr_m if arr_m >= 0 else dep_m) if idx == last_idx else (
-          dep_m if dep_m >= 0 else arr_m
+      m = (
+          (arr_m if arr_m >= 0 else dep_m)
+          if idx == last_idx
+          else (dep_m if dep_m >= 0 else arr_m)
       )
       if m < 0:
         continue
@@ -520,7 +551,6 @@ def process_gtfs():
       if s_id in stops_dict:
         ordered_valencia_stops.append((s_id, m))
 
-    # Exigir al menos 2 paradas dentro de nuestra red (evita trenes ajenos)
     if len(ordered_valencia_stops) < 2:
       continue
 
@@ -530,9 +560,14 @@ def process_gtfs():
     for s_id, _ in ordered_valencia_stops:
       station_lines.setdefault(s_id, set()).add(linea)
 
-    resolved_trips.append(
-        (t_id, meta["days"], linea, dest_name, meta["wc"], ordered_valencia_stops)
-    )
+    resolved_trips.append((
+        t_id,
+        meta["days"],
+        linea,
+        dest_name,
+        meta["wc"],
+        ordered_valencia_stops,
+    ))
 
   lines_list = sorted(lines_set)
   line_to_idx = {l: i for i, l in enumerate(lines_list)}
@@ -540,7 +575,6 @@ def process_gtfs():
   dests_list = sorted(dests_set)
   dest_to_idx = {d: i for i, d in enumerate(dests_list)}
 
-  # Incluir todas las estaciones del catálogo con líneas conocidas o en CSV
   sorted_stop_ids = sorted(stops_dict.keys())
   stop_to_idx = {sid: i for i, sid in enumerate(sorted_stop_ids)}
 
@@ -559,9 +593,6 @@ def process_gtfs():
         line_indices,
     ])
 
-  # Deduplicar viajes idénticos entre distintos días con bitmask
-  # code: si trip_id empieza por day_svc[d], guardamos solo el sufijo (ej. "24302C6");
-  # si no (caso raro), guardamos "=" + trip_id completo para reconstrucción 100% exacta.
   grouped_trips = {}
   for t_id, days, linea, dest_name, wc, val_stops in resolved_trips:
     l_idx = line_to_idx[linea]
