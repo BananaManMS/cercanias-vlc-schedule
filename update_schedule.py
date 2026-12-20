@@ -32,9 +32,18 @@ WEEKDAY_COLS = [
     "sunday",
 ]
 
-EXCLUDED_STOP_IDS = {"54514", "35203"}
+EXCLUDED_STOP_IDS = {"54514", "35203", "78607"}
 
 IGNORED_HEADSIGNS = {"civis", "civi", "semidirecto", "semi directo"}
+
+VINAROS_STOP_IDS = {
+    "65318",  # Benicàssim
+    "65304",  # Orpesa
+    "65306",  # Torreblanca
+    "65308",  # Alcalà de Xivert / Alcalá de Chivert
+    "65311",  # Benicarló-Peníscola
+    "65312",  # Vinaròs
+}
 
 VINAROS_STATION_KEYWORDS = [
     "benicàssim",
@@ -44,6 +53,10 @@ VINAROS_STATION_KEYWORDS = [
     "torreblanca",
     "alcalà de xivert",
     "alcala de xivert",
+    "alcalá de chivert",
+    "alcala de chivert",
+    "xivert",
+    "chivert",
     "benicarló",
     "benicarlo",
     "vinaròs",
@@ -144,23 +157,31 @@ def format_station_name(name):
       "buñol": "Buñol",
       "bunol": "Buñol",
       "buãol": "Buñol",
+      "buã‘ol": "Buñol",
       "puçol": "Puçol",
       "pucol": "Puçol",
       "puãol": "Puçol",
+      "puã‡ol": "Puçol",
       "jerica-viver": "Jérica-Viver",
       "burriana-alquerias del niño perdido": "Burriana-Alquerías del Niño Perdido",
       "burriana-alquerias del nião perdido": "Burriana-Alquerías del Niño Perdido",
+      "burriana-alquerias del niã‘o perdido": "Burriana-Alquerías del Niño Perdido",
       "burriana - alquerías del niño perdido": "Burriana-Alquerías del Niño Perdido",
       "estivella-albalat dels tarongers": "Estivella-Albalat dels Tarongers",
       "vinaros": "Vinaròs",
       "benicassim": "Benicàssim",
+      "benicasim": "Benicàssim",
       "alcala de xivert": "Alcalà de Xivert",
       "alcalà de xivert": "Alcalà de Xivert",
+      "alcala de chivert": "Alcalà de Xivert",
+      "alcalá de chivert": "Alcalà de Xivert",
       "benicarlo-peniscola": "Benicarló-Peníscola",
       "benicarlo-peñiscola": "Benicarló-Peníscola",
       "benicarló-peñíscola": "Benicarló-Peníscola",
-      "orpesa": "Orpesa / Oropesa del Mar",
-      "oropesa del mar": "Orpesa / Oropesa del Mar",
+      "orpesa": "Orpesa",
+      "oropesa": "Orpesa",
+      "oropesa del mar": "Orpesa",
+      "orpesa / oropesa del mar": "Orpesa",
       "xirivella-l'alter": "Xirivella-L'Alter",
       "xirivella-l alter": "Xirivella-L'Alter",
       "xirivella l'alter": "Xirivella-L'Alter",
@@ -220,7 +241,9 @@ def format_station_name(name):
       if "'" in sub_lower:
         apo_parts = sub_lower.split("'")
         formatted_apo = [
-            apo.capitalize() if a_idx > 0 else (apo.capitalize() if idx == 0 and s_idx == 0 else apo.lower())
+            apo.capitalize()
+            if a_idx > 0
+            else (apo.capitalize() if idx == 0 and s_idx == 0 else apo.lower())
             for a_idx, apo in enumerate(apo_parts)
         ]
         formatted_subparts.append("'".join(formatted_apo))
@@ -262,7 +285,7 @@ def parse_time_minutes(time_str):
 
 
 def normalize_valencia_line(route_id, route_short, route_long):
-  """Devuelve C1..C6 solo para rutas del núcleo 40 (València) o regionales Vinaròs/Alcoi."""
+  """Devuelve C1..C6 o MD para rutas del núcleo 40 (València) y regionales Vinaròs/Alcoi."""
   r_id = route_id.upper().strip()
   r_short = route_short.upper().strip().replace(" ", "")
   r_long = route_long.upper().strip()
@@ -290,9 +313,9 @@ def normalize_valencia_line(route_id, route_short, route_long):
         or "ALCOY" in r_short
         or "ALCOI" in r_long
         or "ALCOY" in r_long
-        or r_short in {"ER24", "ER-24", "ER01", "ER-01", "47", "R47", "R-47"}
+        or r_short in {"ER24", "ER-24", "ER01", "ER-01", "47", "R47", "R-47", "MD"}
     ):
-      return "C2", True
+      return "MD", True
     for code in ("C1", "C2", "C3", "C4", "C5", "C6"):
       if r_id.endswith(code):
         return code, True
@@ -305,7 +328,7 @@ def normalize_valencia_line(route_id, route_short, route_long):
       or "ALCOI" in r_long
       or "ALCOY" in r_long
   ):
-    return "C2", False
+    return "MD", False
 
   return None, False
 
@@ -403,7 +426,7 @@ def process_gtfs():
             "wc": wheelchair_map.get(s_id, 0),
         }
 
-  # Completar con paradas de Vinaròs y Alcoi desde stops.txt (solo zona 6xxxx de València)
+  # Completar con paradas de Vinaròs (C6) y Alcoi (MD) desde stops.txt
   for row in iter_csv_from_zip(zf, "stops.txt"):
     s_id = row.get("stop_id", "")
     if (
@@ -415,7 +438,9 @@ def process_gtfs():
       continue
     raw_name = row.get("stop_name", "")
     name_lower = raw_name.lower()
-    is_vinaros = any(kw in name_lower for kw in VINAROS_STATION_KEYWORDS)
+    is_vinaros = (s_id in VINAROS_STOP_IDS) or any(
+        kw in name_lower for kw in VINAROS_STATION_KEYWORDS
+    )
     is_alcoi = any(kw in name_lower for kw in ALCOI_STATION_KEYWORDS) or (
         s_id.isdigit() and 69001 <= int(s_id) <= 69011
     )
